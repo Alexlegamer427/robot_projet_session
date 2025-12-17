@@ -24,8 +24,22 @@
         85
       ],
       "label": "Special Command"
+    },
+    {
+      "key": "M",
+      "data": "M",
+      "label": "Mode Manuel"
+    },
+    {
+      "key": "G",
+      "data": "G",
+      "label": "GO"
+    },
+    {
+      "key": "C",
+      "data": "C",
+      "label": "CALIBRATION"
     }
 
-    
   ]
 }

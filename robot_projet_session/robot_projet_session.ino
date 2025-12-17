@@ -1,10 +1,11 @@
-//TODO:
-// - C in bluetooth calibration
-// - JSON exchange data
-// checker comment faire chrono
-//Calibration levé dans note cours robotique 
-// changer de seuil lorsque capteur de distance trop long : computing power!
-//seulement en ralentie le check si option de ligne en T sinon go forward cest comme sa que sa tourne pas si ya un embranchement
+// //TODO:
+// // checker comment faire chrono
+// //seulement en ralentie le check si option de ligne en T sinon go forward cest comme sa que sa tourne pas si ya un embranchement
+// // changer systeme de commande pour que sa prenne les strings sinon sa bug au nom complet
+
+// //faire un goSetup qui fait le stop avec led et Start le chrono
+
+// //faire un mission state qui va impacter les actions disponibles 
 
 #include <Adafruit_seesaw.h>
 #include <MeAuriga.h>
@@ -26,7 +27,7 @@ float DIAMETER = 6.5;
 #define DIST_WHEEL 155
 float pi = 3.1416;
 float circumference = DIAMETER * pi;
-uint8_t currentPWM = 255;
+uint8_t currentPWM = 100;
 uint8_t missionPWM = 100;
 
 uint8_t pwmLeft;
@@ -53,9 +54,22 @@ bool firstCalibration = false;
 float targetRotations;
 float targetPulses;
 float distanceTravelCM = 5;
-unsigned long falseChrono =0;
+bool goSetup = false;
+unsigned long chronoStart=0;
+
+int intersectionNumber = 0; // incremente chaque T
+
+bool firstMissionSetup =true;
+
+bool raceFinished = false;
+bool raceManual =false;
+
+int pwmCurrentLeft=0;
+int pwmCurrentRight=0;
 
 
+
+unsigned long finishedChrono =0;
 
 MeGyro gyro(0, GYRO_ADDR);
 MeEncoderOnBoard encoderRight(SLOT1);
@@ -81,31 +95,98 @@ int sensorValues[NB_IR];  // Tableau pour stocker les valeurs des capteurs
 Adafruit_seesaw ss;
 
 
-
-enum RobotCommand { ARRET,
-                    FORWARD,
-                    BACKWARD,
-                    LEFT,
-                    RIGHT,
-                    CALIBRATION
+enum RobotCommand { 
+  ARRET,
+  FORWARD,
+  BACKWARD,
+  LEFT,
+  RIGHT,
+  CALIBRATION
 };
+RobotCommand currentCommand;
+
 enum LineState {
   NORMAL_FOLLOWING,
   T_INTERSECTION,
   RIGHT_INTERSECTION,
+  LEFT_INTERSECTION,
   TURNING,
-  TEMP
+  NOT_ON_LINE
 };
 LineState lineState = NORMAL_FOLLOWING;
 
+enum RobotSpeed{
+  CAREFULL,
+  NORMAL_S
+};
+RobotSpeed speedState = CAREFULL;
+
+enum SwitchState {
+  START,
+  NORMAL_SS
+};
+SwitchState SState = START;
 
 
-RobotCommand currentCommand;
+enum RecupState {
+  FOLLOWING,
+  TURN,
+  OUT_OF_LINE
+};
+RecupState recupere = FOLLOWING;
+
+
+enum LivraisonState {
+    FOLLOW_LINE,
+    TURN_INTERSECTION,
+    CHECK_WALL,
+    CHECK_CULDESAC,
+    CHECK_SECOND,
+    PARKING 
+};
+LivraisonState livraison =FOLLOW_LINE ;
+
+
+enum CarefullSubState {
+  REGULAR,
+  NO_LINE
+   
+};
+CarefullSubState  carefullLineState = REGULAR;
 
 enum MissionRobot {MISSION,NORMAL};
 MissionRobot missionR= NORMAL;
 
-enum AutoRobot { AUTO, NOT_AUTO };
+enum MissionDeroulement {
+  Manual,
+  GOSETUP,
+  RECUP,
+  LIVRAISON
+};
+MissionDeroulement missionState = Manual;
+
+//faire sub state pour fade et blink si jle veux  sa serait plus utile pis combiner avec un change state general sa irait bien
+
+enum Light {
+    _GREEN,
+    _RED,
+    _YELLOW,
+    _ORANGE,
+    _OFF,
+    _MULTICOLOR
+};
+Light robotLight = _OFF;
+
+enum GoSetup {
+  ONE,
+  TWO,
+  THREE,
+  GO
+};
+GoSetup Gsetup = GO;
+
+
+enum AutoRobot { AUTO, NOT_AUTO,MANUEL };
 AutoRobot autoR = NOT_AUTO;
 String input;
 
@@ -165,15 +246,15 @@ void setup() {
 void loop() {
   currentTime = millis();
   distance = distanceTask(currentTime);
-  if(missionR == NORMAL){
-    robotTask(distance, currentTime);
-  }
-  else if(missionR == MISSION){
-    missionTask();
-    sendJSONTask();
+
+  robotTask(distance, currentTime);
+  
+  if(missionR == MISSION){
+    missionTask(currentTime);
+    sendJSONTask(currentTime);
   }
 
-  //ledTask(currentTime);
+  ledTask(currentTime);
   debugPrintTask(currentTime);
   gyro.update();
 
@@ -192,6 +273,9 @@ void robotTask(int distance, unsigned long currentTime) {
     case AUTO:
       autoTask(distance);
       break;
+    case MANUEL:
+      autoTask(distance);
+    break;
   }
   buzzerTask(currentTime);
 }
@@ -249,7 +333,6 @@ void forwardTask() {
   const double kp = 10;  //6.75 de base
   const double kd = 1.0;
 
-
   if (generalFirstTime) {
     zAngleGoal = gyro.getAngleZ();
     encoderLeft.setMotorPwm(currentPWM);
@@ -264,6 +347,7 @@ void forwardTask() {
   encoderLeft.setMotorPwm(currentPWM - output);
   encoderRight.setMotorPwm(-currentPWM - output);
 }
+
 
 void backwardTask() {
   static double zAngleGoal = 0.0;
@@ -317,89 +401,121 @@ void leftTask() {
 
 #pragma endregion
 
-// void ledTask(unsigned long currentTime) {
-//   static unsigned long lastBlink = 0;
-//   static bool blinkFlag = false;
-//   int blinkRate = 300;
-//   int frontLed = 5;
-//   int backLed = 7;
-//   int headLight = 4;
-//   static unsigned long lastTime;
-//   int refreshRate = 75;
+//_MULTICOLOR
 
-//   if (currentTime - lastBlink >= blinkRate) {
-//     lastBlink = currentTime;
-//     blinkFlag = !blinkFlag;
-//   }
-//   if (currentTime - lastTime >= refreshRate) {
-//     lastTime = currentTime;
+void ledLoopTask()
+{
+  static float j;
+  static float f;
+  static float k;
+  
+  for (uint8_t t = 0; t < LEDNUM; t++ )
+  {
+    uint8_t red	= 8 * (1 + sin(t / 2.0 + j / 4.0) );
+    uint8_t green = 8 * (1 + sin(t / 1.0 + f / 9.0 + 2.1) );
+    uint8_t blue = 8 * (1 + sin(t / 3.0 + k / 14.0 + 4.2) );
+    led_ring.setColorAt( t, red, green, blue );
+  }
+  led_ring.show();
 
-//     if (autoR == NOT_AUTO) {
-//       switch (currentCommand) {
-//         case ARRET:
-//            if(lightFirstTime){
-//               lightFirstTime = false;
-//               for (int i = 0; i < backLed; i++) {
-//                 led_ring.setColor(back[i], 255, 0, 0);
-//               }
-//             }
-//           break;
+  j += random(1, 6) / 6.0;
+  f += random(1, 6) / 6.0;
+  k += random(1, 6) / 6.0;
+}
 
-//         case BACKWARD:
-//            if(lightFirstTime){
-//               led_ring.setColor(0, 0, 0, 0);
-//               lightFirstTime = false;
-//            }
+
+void ledTask(unsigned long currentTime) {
+  static unsigned long lastBlink = 0;
+  static bool blinkFlag = false;
+  int blinkRate = 300;
+  int frontLed = 5;
+  int backLed = 7;
+  int headLight = 4;
+  static unsigned long lastTime;
+  int refreshRate = 75;
+
+  if (currentTime - lastBlink >= blinkRate) {
+    lastBlink = currentTime;
+    blinkFlag = !blinkFlag;
+  }
+  if (currentTime - lastTime >= refreshRate) {
+    lastTime = currentTime;
+      if(robotLight ==_MULTICOLOR){
+        ledLoopTask();
+
+      }
+
+    //A refaire
+
+    // if (autoR == NOT_AUTO) {
+    //   switch (currentCommand) {
+    //     case ARRET:
+    //        if(lightFirstTime){
+    //           lightFirstTime = false;
+    //           for (int i = 0; i < backLed; i++) {
+    //             led_ring.setColor(back[i], 255, 0, 0);
+    //           }
+    //         }
+    //       break;
+
+    //     case BACKWARD:
+    //        if(lightFirstTime){
+    //           led_ring.setColor(0, 0, 0, 0);
+    //           lightFirstTime = false;
+    //        }
           
-//           break;
+    //       break;
 
-//         case RIGHT:
+    //     case RIGHT:
 
-//           if (blinkFlag) {
-//             for (int i = 0; i < headLight; i++) {
-//               led_ring.setColor(frontRight[i], 100, 50, 0);
-//             }
-//           } else {
-//              for (int i = 0; i < headLight; i++) {
-//               led_ring.setColor(frontRight[i], 100, 50, 0);
-//             }
-//           }
-//           break;
+    //       if (blinkFlag) {
+    //         for (int i = 0; i < headLight; i++) {
+    //           led_ring.setColor(frontRight[i], 100, 50, 0);
+    //         }
+    //       } else {
+    //          for (int i = 0; i < headLight; i++) {
+    //           led_ring.setColor(frontRight[i], 100, 50, 0);
+    //         }
+    //       }
+    //       break;
 
-//         case LEFT:
-//           if (blinkFlag) {
-//             for (int i = 0; i < headLight; i++) {
-//               led_ring.setColor(frontLeft[i], 100, 50, 0);
-//             }
-//           } else {
-//              for (int i = 0; i < headLight; i++){
-//               led_ring.setColor(frontLeft[i], 100, 50, 0);
-//             }
-//           }
-//           break;
+    //     case LEFT:
+    //       if (blinkFlag) {
+    //         for (int i = 0; i < headLight; i++) {
+    //           led_ring.setColor(frontLeft[i], 100, 50, 0);
+    //         }
+    //       } else {
+    //          for (int i = 0; i < headLight; i++){
+    //           led_ring.setColor(frontLeft[i], 100, 50, 0);
+    //         }
+    //       }
+    //       break;
 
-//         case FORWARD:
-//             if(lightFirstTime){
-//                 led_ring.setColor(0, 0, 0, 0);
-//                 lightFirstTime = false;
-//             }
-//           break;
+    //     case FORWARD:
+    //         if(lightFirstTime){
+    //             led_ring.setColor(0, 0, 0, 0);
+    //             lightFirstTime = false;
+    //         }
+    //       break;
 
-//         default:
-//           break;
-//       }
-//     } else {
+    //     default:
+    //       break;
+    //   }
+    // } else {
 
-//       if (blinkFlag) {
-//         ledAction(50, 50, 0);
-//       } else {
-//         ledAction(0, 0, 0);
-//       }
-//     }
+    //   if (blinkFlag) {
+    //     ledAction(50, 50, 0);
+    //   } else {
+    //     ledAction(0, 0, 0);
+    //   }
+    // }
 
-//     led_ring.show();
-//   }
-// }
+    led_ring.show();
+  }
+}
+
+
+
 #pragma region SerialEvent 
 
 
@@ -499,9 +615,13 @@ void handleCommand(String command) {
       break;
     case 'G':
        missionR = MISSION;
+       missionState =GOSETUP;
       break;
     case 'A':
        missionR = NORMAL;
+      break;
+    case 'M':
+        raceManual = true;
       break;
     
 
@@ -631,11 +751,19 @@ int distanceTask(unsigned long currentTime) {
 
   static unsigned long lastTime;
   static int newDistance;
-  int rate = 50;
+  static int rate = 70;
+  const int seuilDistance =80;
 
   if (currentTime - lastTime >= rate) {
     lastTime = currentTime;
     distance = ultra.distanceCm();
+
+    if(distance<=seuilDistance){
+        rate = 50;
+    }
+    else if (distance>=seuilDistance){
+        rate = 200;
+    }
   }
 
   return distance;
@@ -694,6 +822,12 @@ void debugPrintTask(unsigned long currentTime) {
         Serial.println(currentPWM);
         Serial.print("Buzzer ");
         Serial.println(buzzerActive ? "activé" : "désactivé");
+        Serial.print("missionR = ");
+        Serial.println(missionR);
+        Serial.print("missionState = ");
+        Serial.println(missionState);
+         Serial.print("lineState= ");
+        Serial.println(lineState);
       }
       Serial.print("Derniere commande : ");
       Serial.println(lastCommand);
@@ -741,7 +875,7 @@ bool faireTour(int turningAngle){
   static double previousError = 0.0;
   static double output = 0.0;
   //const int angleTarget = 357;
-  const int turnSpeed = 40;
+  const int turnSpeed = 45;
 
   const double kp = 1.0;  // proportionnel (plus haut = plus réactif, risque d’oscillation)
   const double kd = 0.5;  // dérivé (plus haut = stabilise, ralentit la réaction)
@@ -838,7 +972,6 @@ void calibrationAutomatique(){
 
 }
 
-
 float computePID(float position, float consigne = 2.0f) {
     // Ajuster les coefficients selon vos besoins
     static float kp = 0.65; // Coefficient proportionnel  //o.65 sa marche avec roue de coté
@@ -914,12 +1047,13 @@ bool seenRight(){
 
 void missionSpeedMod(){
   int MissionSeuil = 50;
-
   if(distance <=MissionSeuil){
-      missionPWM = 50;
+      speedState = CAREFULL;
+      missionPWM = 70; //50 base
   }
   else{
-    missionPWM = 100;
+    missionPWM = 110; //100 base
+     speedState = NORMAL_S;
   }
 
 }
@@ -950,6 +1084,7 @@ void suivreLigne(float adjustement){
     encoderRight.setMotorPwm(-missionPWM -adjustement);
 }
 
+
 void sensorTask(){
 
    for (int i = 0; i < NB_IR; i++) {
@@ -971,120 +1106,432 @@ float getCurrentPos(){
   return (leftDistanceCM +rightDistanceCM)/2;
 }
 
+//enlever le turning pour final car cest inutil
 
-void missionTask() {
-    sensorTask();
-    missionSpeedMod();
+bool noneOnLine(){
+  bool detected = true;
 
-    // Variables statiques pour gérer les actions en cours
+  for (int i = 0; i < NB_IR; i++) {
+
+    capteurs[i].onLine = (capteurs[i].valeurLue < capteurs[i].seuil);
+
+    if (capteurs[i].onLine) {
+      detected = false;
+    }
+  }
+
+  return detected;
+}
+
+bool goUntil(int cm){
+  static double zAngleGoal = 0.0;
+  static double error = 0.0;
+  static double previousError = 0.0;
+  static double output = 0;
+  static bool first = true;
+  double kp = 7;
+  double kd = 1;
+
+  if (first) {
+    zAngleGoal = gyro.getAngleZ();
+    encoderLeft.setMotorPwm(missionPWM);
+    encoderRight.setMotorPwm(-missionPWM);
+     first = false;
+  
+  }
+  error = gyro.getAngleZ() - zAngleGoal;
+  output = kp * error + kd * (error - previousError);
+  previousError = error;
+
+  encoderLeft.setMotorPwm( missionPWM - output );
+  encoderRight.setMotorPwm( -missionPWM - output );
+
+  if (distance <= cm) {
+    encoderLeft.setMotorPwm(0);
+    encoderRight.setMotorPwm(0);
+    first = true;         
+    return true;         
+  }
+
+  return false;   
+}
+
+bool goWithTime(unsigned long ct,unsigned long rate){
+  static double zAngleGoal = 0.0;
+  static double error = 0.0;
+  static double previousError = 0.0;
+  static double output = 0;
+  static bool first = true;
+  double kp = 7;
+  double kd = 1;
+  static unsigned long futureEntree = 0; 
+
+
+  if (first) {
+    zAngleGoal = gyro.getAngleZ();
+    futureEntree = ct+rate;
+    encoderLeft.setMotorPwm(missionPWM);
+    encoderRight.setMotorPwm(-missionPWM);
+     first = false;
+  
+  }
+  error = gyro.getAngleZ() - zAngleGoal;
+  output = kp * error + kd * (error - previousError);
+  previousError = error;
+
+  encoderLeft.setMotorPwm( missionPWM - output );
+  encoderRight.setMotorPwm( -missionPWM - output );
+
+  if ( futureEntree >=ct ) {
+    return false;         
+  }
+
+    encoderLeft.setMotorPwm(0);
+    encoderRight.setMotorPwm(0);
+    first = true;         
+  return true;   
+}
+
+void checkLineState(){
+
+    if (isTotalyOnLine() ) {
+        lineState = T_INTERSECTION;
+    } else if (seenRight() ) {
+        lineState = RIGHT_INTERSECTION;
+    } else if (isOnLine()) {
+        lineState = NORMAL_FOLLOWING;
+    } else if (noneOnLine()) {
+        lineState = NOT_ON_LINE; 
+    }
+}
+
+
+void forward() {
+  static double zAngleGoal = 0.0;
+  static double error = 0.0;
+  static double previousError = 0.0;
+  static double output = 0;
+  double kp = 7;
+  double kd = 1;
+
+
+  if (generalFirstTime) {
+    zAngleGoal = gyro.getAngleZ();
+    encoderLeft.setMotorPwm(missionPWM);
+    encoderRight.setMotorPwm(-missionPWM);
+    generalFirstTime = false;
+    return;
+  }
+  error = gyro.getAngleZ() - zAngleGoal;
+  output = kp * error + kd * (error - previousError);
+  previousError = error;
+
+  encoderLeft.setMotorPwm(missionPWM - output);
+  encoderRight.setMotorPwm(-missionPWM - output);
+}
+
+
+
+void missionTask(unsigned long ct) {
+    static unsigned long futureStart;
+    const int futureTime = 3000;
+    const int firstSeuil = 1000;
+    static bool ledOut = false;
+    static unsigned long closeLed = 1000;
     static bool turningBack = false;
     static bool doneTurn = false;
-    static bool enteringIntersection = false;
+    static bool enteringIntersection ;
+    static bool enteringGo = false;
+    const float consigne = 0.0f;
+    static unsigned long futurChrono = 0;
 
+    const int seuilColis = 20;
     const int seuilIntersection = 40;
-    float consigne = 0.0f;
+    int carefullSeuil = 30;
+    float pos;
+    float adjust;
+    const int ledMin = 5; 
+    const int lastStop=10;
 
-    if (isTotalyOnLine() && distance <= seuilIntersection) {
-        lineState = T_INTERSECTION;
-    }
-    else if (seenRight() && distance <= seuilIntersection) {
-        lineState = RIGHT_INTERSECTION;
-    }
-    else if (isOnLine()) {
-        lineState = NORMAL_FOLLOWING;
-    }
-    else {
-        lineState = TURNING;
-    }
+    sensorTask();
+    checkLineState();
+    missionSpeedMod();
 
-    switch (lineState) {
+    finishedChrono = ct;
 
-        case T_INTERSECTION:
+    switch (missionState) {
+        case GOSETUP:
+            if (firstMissionSetup) {
+                futureStart = ct + futureTime;
+                Gsetup = THREE;
+                firstMissionSetup = false;
+            }
+            else if (futureStart - ct <= 3000 && Gsetup == THREE) {
+                led_ring.setColor(0, 20, 0, 0);
+                Gsetup = TWO;
+            }
+            else if (futureStart - ct <= closeLed && Gsetup == TWO) {
+                Gsetup = ONE;
+                led_ring.setColor(0, 20, 15, 0);
+            }
+            else if (ct >= futureStart && Gsetup == ONE) {
+                led_ring.setColor(0, 0, 20, 0);
 
-            if (!enteringIntersection) {
-                if (faireAvance(5)) {
-                    enteringIntersection = true;
+                futurChrono = ct + closeLed;
+                Gsetup = GO;
+                missionState = RECUP;
+                chronoStart = ct;
+                SState = START;       
+            }
+
+            led_ring.show();
+            break;
+        case RECUP:
+
+            if (futurChrono <= ct && SState == START) {
+                ledOut = false;
+                led_ring.setColor(0, 0, 0, 0);
+                led_ring.show();
+            }
+            if (SState == START) {
+                static bool firstRecup = true;
+                static bool seenOnce = false;
+                if (lineState != NOT_ON_LINE ) { //  lineState == T_INTERSECTION
+                    seenOnce = true;      
+                }
+                if (seenOnce) {
+
+                    if (!enteringIntersection) {
+                        enteringIntersection = goWithTime(ct,200);
+                    }
+                    else if(enteringIntersection) {
+                        if (!turningBack) {
+                            turningBack = true;
+                            doneTurn = false;
+                        }
+                        if (!doneTurn) {
+                            doneTurn = faireTour(90);
+                        }
+                        if (doneTurn) {
+                            turningBack = false;
+                            doneTurn = false;
+                            enteringIntersection = false;
+                            seenOnce = false;
+                            SState = NORMAL_SS;
+                            firstRecup = true;
+                             intersectionNumber++; // A/1 sur 6
+                             ledAction(ledMin+intersectionNumber,50,0,50);
+                        }
+                    }
+                }
+
+                else if (!seenOnce && lineState == NOT_ON_LINE) {
+
+                    if (firstRecup) {
+                        firstRecup = false;
+                        generalFirstTime = true;
+                    }
+                
+                    forward();
+                }
+            }
+            else if (SState == NORMAL_SS) {
+
+                if (lineState == NORMAL_FOLLOWING) {
+                    normaliserValeurs();
+                    pos = calculerPositionLigne();
+                    adjust = computePID(pos, consigne);
+                    suivreLigne(adjust);
+                }
+                else if (lineState == NOT_ON_LINE && distance > seuilColis && recupere !=TURN ) {
+                    static bool firstTime = true;
+                      if(firstTime){
+                        generalFirstTime =true;
+                        firstTime =false;
+                      }
+                        forward();
+                        recupere = OUT_OF_LINE;
+                }
+                else if (lineState == NOT_ON_LINE && distance <= seuilColis && recupere ==OUT_OF_LINE) {
+                      recupere =TURN;
+                }
+                else if(recupere ==TURN){
+                    if (!turningBack) {
+                        turningBack = true;
+                        doneTurn = false;
+                    }
+
+                    if (!doneTurn) {
+                        doneTurn = faireTour(180);
+                       
+                    }
+
+                    if (doneTurn) {
+                        turningBack = false;
+                        doneTurn = false;
+                        missionState = LIVRAISON;
+                        recupere = OUT_OF_LINE;
+                        SState = START;
+                        intersectionNumber++; //B
+                         ledAction(ledMin+intersectionNumber,50,0,50);
+                    }
+
+
+                }
+                else {
+                    encoderLeft.setMotorPwm(0);
+                    encoderRight.setMotorPwm(0);
                 }
             }
 
-            if (!turningBack) {
-                turningBack = true;
-                doneTurn = false;
-            }
-
-            if (!doneTurn) {
-                doneTurn = faireTour(90);
-               
-            }
-
-            turningBack = false;
-            doneTurn = false;
-            enteringIntersection = false;
             break;
 
-        case RIGHT_INTERSECTION:
+        case LIVRAISON: {
 
-            if (!enteringIntersection) {
-                if (faireAvance(5)) {
-                    enteringIntersection = true;
+            static bool firstLivraison = true;
+            static bool turning = false;
+
+            if (SState == START) {
+
+                if (firstLivraison) {
+                    firstLivraison = false;
+                    generalFirstTime = true;
                 }
-              
+                forwardTask();
+                if(lineState ==NORMAL_FOLLOWING ){
+                  SState = NORMAL_SS; 
+                }
+            }
+            else if (SState == NORMAL_SS) {
+
+                if (lineState == T_INTERSECTION || livraison == TURN_INTERSECTION) {
+
+                    livraison = TURN_INTERSECTION;
+
+                    if (!enteringIntersection) {
+                        enteringIntersection =  goWithTime(ct,200);
+                    }
+                    else {
+
+                        if (!turningBack) {
+                            turningBack = true;
+                            doneTurn = false;
+                        }
+
+                        if (!doneTurn) {
+                            doneTurn = faireTour(90);
+                        }
+
+                        if (doneTurn) {
+                            turningBack = false;
+                            doneTurn = false;
+                            enteringIntersection = false;
+                            livraison = CHECK_WALL;
+                            intersectionNumber++; //C-D-E
+                            ledAction(ledMin+intersectionNumber,50,0,50);
+                        }
+                    }
+                }
+
+                else if (livraison == CHECK_WALL || livraison == CHECK_SECOND) {
+
+                    if (distance <= carefullSeuil) {
+                        if (livraison == CHECK_WALL) livraison = CHECK_CULDESAC;
+                        if (livraison == CHECK_SECOND) livraison = PARKING;
+                    }
+                    else {
+                        livraison = FOLLOW_LINE;
+                    }
+                }
+                else if (livraison == CHECK_CULDESAC ) { 
+
+                    if (!turningBack) {
+                        turningBack = true;
+                        doneTurn = false;
+                    }
+
+                    if (!doneTurn) {
+                        doneTurn = faireTour(180);
+                    }
+
+                    if (doneTurn) {
+                        turningBack = false;
+                        doneTurn = false;
+                        livraison = CHECK_SECOND;
+                    }
+                }
+                else if (livraison == PARKING) {
+                    if (!turningBack) {
+                        turningBack = true;
+                        doneTurn = false;
+                    }
+                    if (!doneTurn) {
+                        doneTurn = faireTour(90);
+                    }
+                    if (doneTurn) {
+                        turningBack = false;
+                        doneTurn = false;
+                        missionState = Manual;
+                       
+                    }
+                }
+                else if (lineState == NORMAL_FOLLOWING) {
+                    normaliserValeurs();
+                    pos = calculerPositionLigne();
+                    adjust = computePID(pos, consigne);
+                    suivreLigne(adjust);
+                }
+                
             }
 
-            if (!turningBack) {
-                turningBack = true;
-                doneTurn = false;
-            }
-
-            if (!doneTurn) {
-                doneTurn = faireTour(90);
-               
-            }
-            turningBack = false;
-            doneTurn = false;
-            enteringIntersection = false;
-            break;
-
-        case NORMAL_FOLLOWING: {
-
-            normaliserValeurs();
-
-            float pos = calculerPositionLigne();
-            float adjust = computePID(pos, consigne);
-
-            suivreLigne(adjust);
             break;
         }
 
-        case TURNING:
+        case Manual:
 
-            if (!turningBack) {
-                turningBack = true;
-                doneTurn = false;
+          static bool firstManuel =true;
+          static bool secondOption =true;
+            if(raceManual && autoR != MANUEL){
+              raceManual =false;
+              autoR = MANUEL;
+              intersectionNumber++; 
+              ledAction(ledMin+intersectionNumber,50,0,50);   
+            }
+            if(autoR == MANUEL && raceManual ==false){
+                missionR = NORMAL;
+                firstManuel=false; 
+                robotLight =_MULTICOLOR;
+
+                if(secondOption){
+                  finishedChrono = ct;
+                  secondOption =false;
+                }
+
             }
 
-            if (!doneTurn) {
-                doneTurn = faireTour(180);
-            }
-
-            turningBack = false;
-            doneTurn = false;
             break;
     }
 }
 
-void sendRobotJSON() {
+void sendRobotJSON(unsigned long ct) {
 
     StaticJsonDocument<256> doc;
 
-    doc["ts"] = millis();
-    doc["chrono"] = 0;
+    doc["ts"] = ct;
     doc["gz"] = gyro.getAngleZ();
-    doc["etat"] = lineState;
+    doc["etat"] = intersectionNumber; //changer pour checkpoint
 
-    // JsonObject pwm = doc.createNestedObject("pwm");
-    // pwm["l"] = pwmLeft;
-    // pwm["r"] = pwmRight;
+    if(finishedChrono ==0){
+       doc["chrono"] = ct -chronoStart;
+    }
+    else{
+       doc["chrono"] = finishedChrono -chronoStart;
+    }
+   
+
+    JsonObject pwm = doc.createNestedObject("pwm");
+    pwm["l"] = pwmCurrentLeft;
+    pwm["r"] = pwmCurrentRight;
 
     JsonArray capt = doc.createNestedArray("capt");
     for (int i = 0; i < 5; i++) {
@@ -1095,19 +1542,13 @@ void sendRobotJSON() {
     Serial.println();
 }
 
-
-
-void sendJSONTask() {
+void sendJSONTask(unsigned long ct) {
     static unsigned long lastSend = 0;
 
-    if (millis() - lastSend >= 1000) {
-        lastSend = millis();
-        sendRobotJSON();
+    if (ct - lastSend >= 1000) {
+        lastSend =ct;
+        sendRobotJSON(ct);
     }
 }
-
-
-
-
 
 #pragma endregion
